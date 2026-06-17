@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "美股投资分析工具",
-  description: "股票技术分析 + 纳斯达克QDII溢价率监控",
+  title: "美股/ETF投资分析工具",
+  description: "股票/ETF技术分析 + 纳斯达克QDII溢价率监控",
 };
 
 export default function RootLayout({

@@ -1,7 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { useState, useSyncExternalStore } from 'react';
 
 interface StockConfig {
   symbol: string;
@@ -26,14 +25,163 @@ const defaultStocks: StockConfig[] = [
   { symbol: 'TSLA', name: '特斯拉' },
 ];
 
+const STORAGE_KEY = 'us-stock-analyzer-stocks';
+const RECENT_STORAGE_KEY = 'us-stock-analyzer-recent-stocks';
+const STORAGE_UPDATE_EVENT = 'us-stock-analyzer-storage-update';
+const MAX_RECENT_STOCKS = 30;
+
+const stockSuggestions: StockConfig[] = [
+  { symbol: 'AAPL', name: 'Apple Inc' },
+  { symbol: 'MSFT', name: 'Microsoft Corporation' },
+  { symbol: 'GOOGL', name: 'Alphabet Inc' },
+  { symbol: 'AMZN', name: 'Amazon.com Inc' },
+  { symbol: 'TSLA', name: 'Tesla Inc' },
+  { symbol: 'NVDA', name: 'NVIDIA Corporation' },
+  { symbol: 'META', name: 'Meta Platforms Inc' },
+  { symbol: 'QQQ', name: 'Invesco QQQ Trust' },
+  { symbol: 'QQQI', name: 'NEOS Nasdaq-100 High Income ETF' },
+  { symbol: 'SMH', name: 'VanEck Semiconductor ETF' },
+  { symbol: 'SPCX', name: 'Space Exploration Technologies Corp' },
+  { symbol: 'SPY', name: 'SPDR S&P 500 ETF Trust' },
+  { symbol: 'VOO', name: 'Vanguard S&P 500 ETF' },
+  { symbol: 'VTI', name: 'Vanguard Total Stock Market ETF' },
+  { symbol: 'IWM', name: 'iShares Russell 2000 ETF' },
+  { symbol: 'DIA', name: 'SPDR Dow Jones Industrial Average ETF' },
+  { symbol: 'XLK', name: 'Technology Select Sector SPDR Fund' },
+  { symbol: 'XLF', name: 'Financial Select Sector SPDR Fund' },
+  { symbol: 'XLE', name: 'Energy Select Sector SPDR Fund' },
+  { symbol: 'TLT', name: 'iShares 20+ Year Treasury Bond ETF' },
+  { symbol: 'GLD', name: 'SPDR Gold Trust' },
+];
+
+function normalizeSymbol(value: string) {
+  return value.trim().toUpperCase();
+}
+
+function isStockConfig(value: unknown): value is StockConfig {
+  if (!value || typeof value !== 'object') return false;
+
+  const stock = value as Record<string, unknown>;
+  return typeof stock.symbol === 'string' && typeof stock.name === 'string';
+}
+
+function dedupeStocks(items: StockConfig[]) {
+  const seen = new Set<string>();
+
+  return items.reduce<StockConfig[]>((result, item) => {
+    const symbol = normalizeSymbol(item.symbol);
+    const name = item.name.trim();
+
+    if (!symbol || !name || seen.has(symbol)) return result;
+
+    seen.add(symbol);
+    result.push({ symbol, name });
+    return result;
+  }, []);
+}
+
+function loadStocksFromStorage(key: string) {
+  if (typeof window === 'undefined') return null;
+
+  try {
+    const saved = window.localStorage.getItem(key);
+    if (saved === null) return null;
+
+    const parsed: unknown = JSON.parse(saved);
+    if (!Array.isArray(parsed)) return null;
+
+    return dedupeStocks(parsed.filter(isStockConfig));
+  } catch (error) {
+    console.error('读取股票列表失败:', error);
+    return null;
+  }
+}
+
+function subscribeToStorageUpdates(callback: () => void) {
+  window.addEventListener('storage', callback);
+  window.addEventListener(STORAGE_UPDATE_EVENT, callback);
+
+  return () => {
+    window.removeEventListener('storage', callback);
+    window.removeEventListener(STORAGE_UPDATE_EVENT, callback);
+  };
+}
+
+let cachedStocksRaw: string | null = null;
+let cachedStocksSnapshot = defaultStocks;
+let cachedRecentRaw = '';
+let cachedRecentSnapshot = defaultStocks;
+
+function getSavedStocksSnapshot() {
+  const saved = window.localStorage.getItem(STORAGE_KEY);
+  if (saved === cachedStocksRaw) return cachedStocksSnapshot;
+
+  cachedStocksRaw = saved;
+  cachedStocksSnapshot = loadStocksFromStorage(STORAGE_KEY) ?? defaultStocks;
+  return cachedStocksSnapshot;
+}
+
+function getSavedRecentStocksSnapshot() {
+  const raw = `${window.localStorage.getItem(STORAGE_KEY) || ''}\n${window.localStorage.getItem(RECENT_STORAGE_KEY) || ''}`;
+  if (raw === cachedRecentRaw) return cachedRecentSnapshot;
+
+  const savedStocks = loadStocksFromStorage(STORAGE_KEY) ?? defaultStocks;
+  const savedRecentStocks = loadStocksFromStorage(RECENT_STORAGE_KEY) ?? [];
+
+  cachedRecentRaw = raw;
+  cachedRecentSnapshot = dedupeStocks([...savedRecentStocks, ...savedStocks]).slice(-MAX_RECENT_STOCKS);
+  return cachedRecentSnapshot;
+}
+
+function notifyStorageUpdate() {
+  window.dispatchEvent(new Event(STORAGE_UPDATE_EVENT));
+}
+
+function saveStocksToStorage(stocks: StockConfig[]) {
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(dedupeStocks(stocks)));
+  notifyStorageUpdate();
+}
+
+function saveRecentStocksToStorage(stocks: StockConfig[]) {
+  window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(dedupeStocks(stocks).slice(-MAX_RECENT_STOCKS)));
+  notifyStorageUpdate();
+}
+
 export default function StockAnalyzer() {
-  const [stocks, setStocks] = useState<StockConfig[]>(defaultStocks);
+  const savedStocks = useSyncExternalStore(
+    subscribeToStorageUpdates,
+    getSavedStocksSnapshot,
+    () => defaultStocks
+  );
+  const savedRecentStocks = useSyncExternalStore(
+    subscribeToStorageUpdates,
+    getSavedRecentStocksSnapshot,
+    () => defaultStocks
+  );
   const [stockInput, setStockInput] = useState('');
-  const [nameInput, setNameInput] = useState('');
   const [analysisData, setAnalysisData] = useState<Record<string, TechnicalIndicators>>({});
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error', text: string } | null>(null);
   const [fetchingName, setFetchingName] = useState(false);
+  const [isInputFocused, setIsInputFocused] = useState(false);
+
+  const inputSymbol = normalizeSymbol(stockInput);
+  const suggestionSource = dedupeStocks([...savedRecentStocks, ...stockSuggestions]);
+  const suggestions = inputSymbol
+    ? suggestionSource
+        .filter((stock) => {
+          const symbol = stock.symbol.toUpperCase();
+          const name = stock.name.toUpperCase();
+          return symbol.includes(inputSymbol) || name.includes(inputSymbol);
+        })
+        .slice(0, 6)
+    : savedRecentStocks.slice(-6).reverse();
+
+  const selectSuggestion = (stock: StockConfig) => {
+    setStockInput(stock.symbol);
+    setMessage(null);
+    setIsInputFocused(false);
+  };
 
   const addStock = async () => {
     if (!stockInput.trim()) {
@@ -42,9 +190,9 @@ export default function StockAnalyzer() {
       return;
     }
 
-    const symbol = stockInput.toUpperCase().trim();
+    const symbol = normalizeSymbol(stockInput);
 
-    if (stocks.find(s => s.symbol === symbol)) {
+    if (savedStocks.find(s => s.symbol === symbol)) {
       setMessage({ type: 'error', text: `股票 ${symbol} 已存在` });
       setTimeout(() => setMessage(null), 3000);
       return;
@@ -53,19 +201,28 @@ export default function StockAnalyzer() {
     // 自动查询股票名称
     setFetchingName(true);
     try {
-      const response = await fetch(`/api/stock-info?symbol=${symbol}`);
+      const response = await fetch(`/api/stock-info?symbol=${encodeURIComponent(symbol)}`);
       const data = await response.json();
 
-      if (data.error) {
+      if (!response.ok || data.error) {
         setMessage({ type: 'error', text: `查询失败: ${data.error}` });
         setTimeout(() => setMessage(null), 3000);
         return;
       }
 
       const newStock = { symbol: data.symbol, name: data.name };
-      setStocks([...stocks, newStock]);
+      if (getSavedStocksSnapshot().find(s => s.symbol === newStock.symbol)) {
+        setMessage({ type: 'error', text: `股票 ${newStock.symbol} 已存在` });
+        setTimeout(() => setMessage(null), 3000);
+        return;
+      }
+
+      const recentWithoutCurrent = (loadStocksFromStorage(RECENT_STORAGE_KEY) ?? [])
+        .filter((stock) => stock.symbol !== newStock.symbol);
+
+      saveStocksToStorage([...getSavedStocksSnapshot(), newStock]);
+      saveRecentStocksToStorage([...recentWithoutCurrent, newStock]);
       setStockInput('');
-      setNameInput('');
       setMessage({ type: 'success', text: `成功添加 ${newStock.symbol} - ${newStock.name}` });
       setTimeout(() => setMessage(null), 3000);
     } catch (error) {
@@ -78,7 +235,12 @@ export default function StockAnalyzer() {
   };
 
   const removeStock = (symbol: string) => {
-    setStocks(stocks.filter(s => s.symbol !== symbol));
+    saveStocksToStorage(savedStocks.filter(s => s.symbol !== symbol));
+    setAnalysisData((currentData) => {
+      const nextData = { ...currentData };
+      delete nextData[symbol];
+      return nextData;
+    });
   };
 
   const analyzeStocks = async () => {
@@ -86,15 +248,27 @@ export default function StockAnalyzer() {
     try {
       const results: Record<string, TechnicalIndicators> = {};
 
-      for (const stock of stocks) {
-        const response = await fetch(`/api/analyze?symbol=${stock.symbol}`);
+      for (const stock of savedStocks) {
+        const response = await fetch(`/api/analyze?symbol=${encodeURIComponent(stock.symbol)}`);
         const data = await response.json();
+
+        if (!response.ok || data.error) {
+          throw new Error(`${stock.symbol}: ${data.message || data.error || '分析失败'}`);
+        }
+
         results[stock.symbol] = data;
       }
 
       setAnalysisData(results);
+      setMessage({ type: 'success', text: '分析完成' });
+      setTimeout(() => setMessage(null), 3000);
     } catch (error) {
       console.error('分析失败:', error);
+      setMessage({
+        type: 'error',
+        text: error instanceof Error ? error.message : '分析失败，请重试',
+      });
+      setTimeout(() => setMessage(null), 5000);
     } finally {
       setLoading(false);
     }
@@ -116,7 +290,7 @@ export default function StockAnalyzer() {
     <div className="space-y-6">
       {/* Stock Configuration */}
       <div className="bg-slate-800 rounded-lg p-6 shadow-xl">
-        <h2 className="text-2xl font-bold mb-4">配置股票列表</h2>
+        <h2 className="text-2xl font-bold mb-4">配置股票/ETF列表</h2>
 
         {/* Message Display */}
         {message && (
@@ -130,15 +304,36 @@ export default function StockAnalyzer() {
         )}
 
         <div className="flex gap-4 mb-4">
-          <input
-            type="text"
-            value={stockInput}
-            onChange={(e) => setStockInput(e.target.value)}
-            placeholder="输入股票代码 (如: AAPL, QQQ, TSLA)"
-            className="flex-1 px-4 py-2 bg-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            onKeyPress={(e) => e.key === 'Enter' && !fetchingName && addStock()}
-            disabled={fetchingName}
-          />
+          <div className="relative flex-1">
+            <input
+              type="text"
+              value={stockInput}
+              onChange={(e) => setStockInput(e.target.value)}
+              placeholder="输入股票或ETF代码 (如: AAPL, QQQ, QQQI, SPCX)"
+              className="w-full px-4 py-2 bg-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              onKeyDown={(e) => e.key === 'Enter' && !fetchingName && addStock()}
+              onFocus={() => setIsInputFocused(true)}
+              onBlur={() => setIsInputFocused(false)}
+              disabled={fetchingName}
+            />
+
+            {isInputFocused && suggestions.length > 0 && (
+              <div className="absolute z-10 mt-2 w-full overflow-hidden rounded-lg border border-slate-600 bg-slate-800 shadow-xl">
+                {suggestions.map((stock) => (
+                  <button
+                    key={stock.symbol}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => selectSuggestion(stock)}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-2 text-left hover:bg-slate-700"
+                  >
+                    <span className="font-semibold text-white">{stock.symbol}</span>
+                    <span className="truncate text-sm text-gray-400">{stock.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button
             onClick={addStock}
             disabled={fetchingName || !stockInput.trim()}
@@ -148,11 +343,11 @@ export default function StockAnalyzer() {
           </button>
         </div>
         <p className="text-sm text-gray-400 mb-4">
-          💡 只需输入股票代码，系统将自动查询并补充股票名称
+          💡 只需输入股票或ETF代码，系统将自动查询并补充名称
         </p>
 
         <div className="flex flex-wrap gap-2 mb-4">
-          {stocks.map((stock) => (
+          {savedStocks.map((stock) => (
             <div
               key={stock.symbol}
               className="flex items-center gap-2 bg-slate-700 px-4 py-2 rounded-lg"
@@ -171,7 +366,7 @@ export default function StockAnalyzer() {
 
         <button
           onClick={analyzeStocks}
-          disabled={loading || stocks.length === 0}
+          disabled={loading || savedStocks.length === 0}
           className="w-full px-6 py-3 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed font-semibold"
         >
           {loading ? '分析中...' : '开始分析'}
@@ -181,7 +376,7 @@ export default function StockAnalyzer() {
       {/* Analysis Results */}
       {Object.keys(analysisData).length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {stocks.map((stock) => {
+          {savedStocks.map((stock) => {
             const data = analysisData[stock.symbol];
             if (!data) return null;
 

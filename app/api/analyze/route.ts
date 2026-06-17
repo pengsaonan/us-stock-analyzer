@@ -1,6 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
 import axios from 'axios';
 
+interface MACDValue {
+  macd: number;
+  signal: number;
+  histogram: number;
+}
+
+interface StockData {
+  symbol: string;
+  prices: number[];
+  currentPrice: number;
+}
+
+interface NasdaqHistoricalRow {
+  date: string;
+  close: string;
+}
+
 // 技术指标计算函数
 function calculateRSI(prices: number[], period: number = 14): number {
   if (prices.length < period + 1) return 50;
@@ -56,7 +73,7 @@ function calculateMA(prices: number[], period: number): number {
   return slice.reduce((sum, price) => sum + price, 0) / period;
 }
 
-function generateSignal(rsi: number, macd: any, price: number, ma20: number): string {
+function generateSignal(rsi: number, macd: MACDValue, price: number, ma20: number): string {
   const signals: string[] = [];
 
   if (rsi < 30) signals.push('RSI超卖');
@@ -81,32 +98,8 @@ function generateSignal(rsi: number, macd: any, price: number, ma20: number): st
   }
 }
 
-// 生成模拟数据（用于演示）
-function generateDemoData(symbol: string) {
-  // 根据股票代码生成相对稳定的价格
-  const seed = symbol.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
-  const basePrice = 100 + (seed % 200);
-
-  const prices: number[] = [];
-  let price = basePrice;
-
-  for (let i = 0; i < 90; i++) {
-    // 添加趋势和随机波动
-    const trend = Math.sin(i / 10) * 5;
-    const noise = (Math.random() - 0.5) * 3;
-    price = price + trend + noise;
-    prices.push(parseFloat(price.toFixed(2)));
-  }
-
-  return {
-    symbol,
-    prices,
-    currentPrice: prices[prices.length - 1],
-  };
-}
-
 // 使用Finnhub API获取股票数据
-async function getStockDataFromFinnhub(symbol: string) {
+async function getStockDataFromFinnhub(symbol: string): Promise<StockData> {
   const apiKey = process.env.FINNHUB_API_KEY;
 
   if (!apiKey || apiKey === 'your_finnhub_api_key_here') {
@@ -126,14 +119,14 @@ async function getStockDataFromFinnhub(symbol: string) {
     throw new Error('无效的响应数据');
   }
 
-  const prices = data.c;
+  const prices = data.c.filter((price: unknown): price is number => typeof price === 'number' && Number.isFinite(price));
   const currentPrice = prices[prices.length - 1];
 
   return { symbol, prices, currentPrice };
 }
 
 // 使用Alpha Vantage API
-async function getStockDataFromAlphaVantage(symbol: string) {
+async function getStockDataFromAlphaVantage(symbol: string): Promise<StockData> {
   const apiKey = process.env.ALPHA_VANTAGE_API_KEY;
 
   if (!apiKey || apiKey === 'your_alpha_vantage_api_key_here') {
@@ -160,38 +153,92 @@ async function getStockDataFromAlphaVantage(symbol: string) {
   return { symbol, prices, currentPrice };
 }
 
+async function getStockDataFromNasdaq(symbol: string): Promise<StockData> {
+  const endDate = new Date();
+  const startDate = new Date(endDate);
+  startDate.setMonth(startDate.getMonth() - 8);
+
+  const formatDate = (date: Date) => date.toISOString().slice(0, 10);
+  const params = new URLSearchParams({
+    assetclass: 'etf',
+    fromdate: formatDate(startDate),
+    todate: formatDate(endDate),
+    limit: '9999',
+  });
+  const url = `https://api.nasdaq.com/api/quote/${encodeURIComponent(symbol)}/historical?${params.toString()}`;
+
+  const response = await axios.get(url, {
+    timeout: 15000,
+    headers: {
+      Accept: 'application/json, text/plain, */*',
+      'User-Agent': 'Mozilla/5.0',
+      Origin: 'https://www.nasdaq.com',
+      Referer: `https://www.nasdaq.com/market-activity/etf/${symbol.toLowerCase()}/historical`,
+    },
+  });
+  const rows = response.data?.data?.tradesTable?.rows;
+
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new Error('无效的响应数据');
+  }
+
+  const prices = rows
+    .slice()
+    .reverse()
+    .map((row: NasdaqHistoricalRow) => Number(row.close.replace(/[$,]/g, '')))
+    .filter((price: number) => Number.isFinite(price));
+
+  if (prices.length === 0) {
+    throw new Error('无效的价格数据');
+  }
+
+  return {
+    symbol,
+    prices,
+    currentPrice: prices[prices.length - 1],
+  };
+}
+
 // 获取股票数据的主函数
 async function getStockData(symbol: string) {
+  const errors: string[] = [];
+
   // 尝试 Finnhub
   try {
     return await getStockDataFromFinnhub(symbol);
   } catch (error) {
-    console.log(`Finnhub失败: ${error instanceof Error ? error.message : '未知错误'}`);
+    errors.push(`Finnhub: ${error instanceof Error ? error.message : '未知错误'}`);
   }
 
   // 尝试 Alpha Vantage
   try {
     return await getStockDataFromAlphaVantage(symbol);
   } catch (error) {
-    console.log(`Alpha Vantage失败: ${error instanceof Error ? error.message : '未知错误'}`);
+    errors.push(`Alpha Vantage: ${error instanceof Error ? error.message : '未知错误'}`);
   }
 
-  // 所有API都失败，使用演示数据
-  console.log(`使用演示数据模式: ${symbol}`);
-  return generateDemoData(symbol);
+  try {
+    return await getStockDataFromNasdaq(symbol);
+  } catch (error) {
+    errors.push(`Nasdaq: ${error instanceof Error ? error.message : '未知错误'}`);
+  }
+
+  throw new Error(`无法获取 ${symbol} 的真实行情数据。${errors.join('；')}`);
 }
 
 export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const symbol = searchParams.get('symbol');
 
-  if (!symbol) {
+  if (!symbol?.trim()) {
     return NextResponse.json({ error: '缺少股票代码' }, { status: 400 });
   }
 
+  const upperSymbol = symbol.trim().toUpperCase();
+
   try {
     // 获取股票数据
-    const stockData = await getStockData(symbol);
+    const stockData = await getStockData(upperSymbol);
     const { prices, currentPrice } = stockData;
 
     if (!prices || prices.length < 60) {
@@ -211,6 +258,7 @@ export async function GET(request: NextRequest) {
     const signal = generateSignal(rsi, macd, currentPrice, ma20);
 
     return NextResponse.json({
+      symbol: upperSymbol,
       price: currentPrice,
       rsi,
       macd,
@@ -224,6 +272,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       error: '分析失败',
       message: error instanceof Error ? error.message : '未知错误',
-    }, { status: 500 });
+    }, { status: 502 });
   }
 }
