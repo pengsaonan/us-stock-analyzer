@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import axios from 'axios';
+import { getRuntimeEnv } from '@/lib/runtime-env';
 
 interface MACDValue {
   macd: number;
@@ -100,7 +101,7 @@ function generateSignal(rsi: number, macd: MACDValue, price: number, ma20: numbe
 
 // 使用Finnhub API获取股票数据
 async function getStockDataFromFinnhub(symbol: string): Promise<StockData> {
-  const apiKey = process.env.FINNHUB_API_KEY;
+  const apiKey = await getRuntimeEnv('FINNHUB_API_KEY');
 
   if (!apiKey || apiKey === 'your_finnhub_api_key_here') {
     throw new Error('未配置Finnhub API Key');
@@ -127,7 +128,7 @@ async function getStockDataFromFinnhub(symbol: string): Promise<StockData> {
 
 // 使用Alpha Vantage API
 async function getStockDataFromAlphaVantage(symbol: string): Promise<StockData> {
-  const apiKey = process.env.ALPHA_VANTAGE_API_KEY;
+  const apiKey = await getRuntimeEnv('ALPHA_VANTAGE_API_KEY');
 
   if (!apiKey || apiKey === 'your_alpha_vantage_api_key_here') {
     throw new Error('未配置Alpha Vantage API Key');

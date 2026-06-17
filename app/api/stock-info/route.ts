@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import axios from 'axios';
+import { getRuntimeEnv } from '@/lib/runtime-env';
 
 interface StockInfo {
   symbol: string;
@@ -32,7 +33,7 @@ const KNOWN_SYMBOL_NAMES: Record<string, string> = {
 
 // 使用Finnhub获取股票信息
 async function getStockInfoFromFinnhub(symbol: string): Promise<StockInfo> {
-  const apiKey = process.env.FINNHUB_API_KEY;
+  const apiKey = await getRuntimeEnv('FINNHUB_API_KEY');
 
   if (!apiKey || apiKey === 'your_finnhub_api_key_here') {
     throw new Error('未配置Finnhub API Key');
@@ -55,7 +56,7 @@ async function getStockInfoFromFinnhub(symbol: string): Promise<StockInfo> {
 
 // 使用Alpha Vantage获取股票信息
 async function getStockInfoFromAlphaVantage(symbol: string): Promise<StockInfo> {
-  const apiKey = process.env.ALPHA_VANTAGE_API_KEY;
+  const apiKey = await getRuntimeEnv('ALPHA_VANTAGE_API_KEY');
 
   if (!apiKey || apiKey === 'your_alpha_vantage_api_key_here') {
     throw new Error('未配置Alpha Vantage API Key');
