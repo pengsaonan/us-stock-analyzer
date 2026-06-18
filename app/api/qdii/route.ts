@@ -8,6 +8,7 @@ interface QDIIData {
   price: number;
   nav: number;
   premium: number;
+  updatedAt: string;
 }
 
 interface CacheEntry {
@@ -15,6 +16,24 @@ interface CacheEntry {
   timestamp: number;
 }
 const cache = new Map<string, CacheEntry>();
+const qdiiCodes = [
+  '159509',
+  '513100',
+  '159941',
+  '159501',
+  '513300',
+  '159696',
+  '159660',
+  '513870',
+  '513390',
+  '159659',
+  '159632',
+  '513110',
+  '161130',
+];
+let allFundsCache: { data: QDIIData[]; timestamp: number } | null = null;
+let pendingAllFundsRequest: Promise<QDIIData[]> | null = null;
+const pendingFundRequests = new Map<string, Promise<QDIIData>>();
 
 const REQUEST_TIMEOUT_MS = 10000;
 const COMMON_HEADERS = {
@@ -126,21 +145,16 @@ async function getRealtimePrice(code: string): Promise<number> {
   }
 }
 
-export async function GET(request: NextRequest) {
-  const searchParams = request.nextUrl.searchParams;
-  const code = searchParams.get('code');
-
-  if (!code) {
-    return NextResponse.json({ error: '缺少基金代码' }, { status: 400 });
-  }
-
-  // 检查缓存
+function getCachedFund(code: string) {
   const cached = cache.get(code);
   if (cached && Date.now() - cached.timestamp < CACHE_DURATION) {
-    console.log(`使用缓存数据: ${code}`);
-    return NextResponse.json(cached.data);
+    return cached.data;
   }
 
+  return null;
+}
+
+async function loadQDIIData(code: string): Promise<QDIIData> {
   try {
     let price: number;
     let nav: number;
@@ -158,10 +172,7 @@ export async function GET(request: NextRequest) {
       price = priceResult.value;
     } else {
       console.error(`所有价格API都失败了 (${code})`);
-      return NextResponse.json({
-        error: '获取场内价格失败',
-        code,
-      }, { status: 500 });
+      throw new Error('获取场内价格失败');
     }
 
     // 处理净值
@@ -169,10 +180,7 @@ export async function GET(request: NextRequest) {
       nav = navResult.value;
     } else {
       console.error(`获取净值失败 (${code})`);
-      return NextResponse.json({
-        error: '获取净值失败',
-        code,
-      }, { status: 500 });
+      throw new Error('获取净值失败');
     }
 
     // 处理基金名称
@@ -189,18 +197,84 @@ export async function GET(request: NextRequest) {
       price: parseFloat(price.toFixed(4)),
       nav: parseFloat(nav.toFixed(4)),
       premium: parseFloat(premium.toFixed(2)),
+      updatedAt: new Date().toISOString(),
     };
 
-    // 更新缓存
     cache.set(code, {
       data: result,
       timestamp: Date.now(),
     });
 
-    return NextResponse.json(result);
+    return result;
 
   } catch (error) {
     console.error('QDII API错误:', error);
+    throw error;
+  }
+}
+
+async function getQDIIData(code: string): Promise<QDIIData> {
+  const cached = getCachedFund(code);
+  if (cached) {
+    return cached;
+  }
+
+  const pendingRequest = pendingFundRequests.get(code);
+  if (pendingRequest) {
+    return pendingRequest;
+  }
+
+  const request = loadQDIIData(code).finally(() => {
+    pendingFundRequests.delete(code);
+  });
+  pendingFundRequests.set(code, request);
+  return request;
+}
+
+async function loadAllQDIIData(): Promise<QDIIData[]> {
+  const data = await Promise.all(qdiiCodes.map((code) => getQDIIData(code)));
+  const timestamp = Date.now();
+
+  allFundsCache = {
+    data,
+    timestamp,
+  };
+
+  return data;
+}
+
+async function getAllQDIIData(): Promise<QDIIData[]> {
+  if (allFundsCache && Date.now() - allFundsCache.timestamp < CACHE_DURATION) {
+    return allFundsCache.data;
+  }
+
+  if (pendingAllFundsRequest) {
+    return pendingAllFundsRequest;
+  }
+
+  pendingAllFundsRequest = loadAllQDIIData().finally(() => {
+    pendingAllFundsRequest = null;
+  });
+
+  return pendingAllFundsRequest;
+}
+
+export async function GET(request: NextRequest) {
+  const searchParams = request.nextUrl.searchParams;
+  const code = searchParams.get('code');
+
+  try {
+    if (!code) {
+      const data = await getAllQDIIData();
+      return NextResponse.json({
+        updatedAt: new Date(Math.max(...data.map((item) => Date.parse(item.updatedAt)))).toISOString(),
+        funds: data,
+      });
+    }
+
+    const data = await getQDIIData(code);
+    return NextResponse.json(data);
+  } catch (error) {
     return NextResponse.json({
       error: '获取数据失败',
       message: error instanceof Error ? error.message : '未知错误',

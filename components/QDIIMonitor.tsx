@@ -8,24 +8,8 @@ interface QDIIFund {
   price: number;
   nav: number;
   premium: number;
-  updateTime: string;
+  updatedAt: string;
 }
-
-const qdiiList = [
-  { code: '159509', name: '景顺纳指科技ETF' },
-  { code: '513100', name: '国泰纳指100ETF' },
-  { code: '159941', name: '广发纳指100ETF' },
-  { code: '159501', name: '华夏纳指100ETF' },
-  { code: '513300', name: '华夏中概互联ETF' },
-  { code: '159696', name: '汇添富纳指100ETF' },
-  { code: '159660', name: '嘉实中概互联ETF' },
-  { code: '513870', name: '博时纳指100ETF' },
-  { code: '513390', name: '工银纳指100ETF' },
-  { code: '159659', name: '易方达中概互联ETF' },
-  { code: '159632', name: '华夏纳指科技ETF' },
-  { code: '513110', name: '易方达纳指100ETF' },
-  { code: '161130', name: '易方达纳指100LOF' },
-];
 
 const refreshIntervals = [
   { label: '30秒', value: 30000 },
@@ -45,23 +29,15 @@ export default function QDIIMonitor() {
   const fetchQDIIData = useCallback(async () => {
     setLoading(true);
     try {
-      const results: QDIIFund[] = [];
+      const response = await fetch('/api/qdii');
+      const result = await response.json();
 
-      for (const fund of qdiiList) {
-        const response = await fetch(`/api/qdii?code=${fund.code}`);
-        const data = await response.json();
-        results.push({
-          code: fund.code,
-          name: data.name || fund.name, // 优先使用API返回的真实名称
-          price: data.price,
-          nav: data.nav,
-          premium: data.premium,
-          updateTime: new Date().toLocaleTimeString('zh-CN'),
-        });
+      if (!response.ok || result.error) {
+        throw new Error(result.message || result.error || '获取QDII数据失败');
       }
 
-      setFunds(results);
-      setLastUpdate(new Date());
+      setFunds(result.funds);
+      setLastUpdate(new Date(result.updatedAt));
     } catch (error) {
       console.error('获取QDII数据失败:', error);
     } finally {
@@ -71,7 +47,8 @@ export default function QDIIMonitor() {
 
   useEffect(() => {
     // 组件挂载时自动加载一次数据
-    fetchQDIIData();
+    const timeoutId = window.setTimeout(fetchQDIIData, 0);
+    return () => window.clearTimeout(timeoutId);
   }, [fetchQDIIData]);
 
   useEffect(() => {
@@ -203,7 +180,7 @@ export default function QDIIMonitor() {
                       {fund.premium > 0 ? '+' : ''}{fund.premium.toFixed(2)}%
                     </td>
                     <td className="px-6 py-4 text-sm text-right text-gray-400">
-                      {fund.updateTime}
+                      {new Date(fund.updatedAt).toLocaleTimeString('zh-CN')}
                     </td>
                   </tr>
                 ))}

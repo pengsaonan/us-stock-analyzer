@@ -61,7 +61,17 @@ const FUND_GROUPS: FundGroup[] = [
   },
 ];
 
-let cachedData: { data: unknown; timestamp: number } | null = null;
+let cachedData: { data: FundLimitResponse; timestamp: number } | null = null;
+let pendingRequest: Promise<FundLimitResponse> | null = null;
+
+interface FundLimitResponse {
+  updatedAt: string;
+  groups: {
+    name: string;
+    summary: ReturnType<typeof summarizeItems>;
+    items: FundLimitItem[];
+  }[];
+}
 
 async function fetchText(url: string): Promise<string> {
   const controller = new AbortController();
@@ -178,11 +188,7 @@ function summarizeItems(items: FundLimitItem[]) {
   };
 }
 
-export async function GET() {
-  if (cachedData && Date.now() - cachedData.timestamp < CACHE_DURATION_MS) {
-    return NextResponse.json(cachedData.data);
-  }
-
+async function loadFundPurchaseLimits(): Promise<FundLimitResponse> {
   const fundNames = await loadFundNames();
   const groups = await Promise.all(
     FUND_GROUPS.map(async (group) => {
@@ -211,5 +217,26 @@ export async function GET() {
     timestamp: Date.now(),
   };
 
+  return data;
+}
+
+async function getFundPurchaseLimits(): Promise<FundLimitResponse> {
+  if (cachedData && Date.now() - cachedData.timestamp < CACHE_DURATION_MS) {
+    return cachedData.data;
+  }
+
+  if (pendingRequest) {
+    return pendingRequest;
+  }
+
+  pendingRequest = loadFundPurchaseLimits().finally(() => {
+    pendingRequest = null;
+  });
+
+  return pendingRequest;
+}
+
+export async function GET() {
+  const data = await getFundPurchaseLimits();
   return NextResponse.json(data);
 }
