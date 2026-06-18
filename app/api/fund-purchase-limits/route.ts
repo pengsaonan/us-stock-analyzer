@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { readSharedCache, writeSharedCache } from '@/lib/shared-cache';
+import { deleteSharedKey, readSharedCache, readSharedJson, writeSharedCache } from '@/lib/shared-cache';
 
 interface FundGroup {
   name: string;
@@ -27,48 +27,18 @@ const REQUEST_TIMEOUT_MS = 20000;
 const CACHE_DURATION_MS = 5 * 60 * 1000;
 const CACHE_DURATION_SECONDS = CACHE_DURATION_MS / 1000;
 const CACHE_KEY = 'fund-purchase-limits:all';
+const GROUPS_KEY = 'fund-purchase-limits:groups';
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0',
   Referer: 'https://fund.eastmoney.com/',
 };
 
-const FUND_GROUPS: FundGroup[] = [
-  {
-    name: '纳斯达克100',
-    codes: [
-      '000834',
-      '040046',
-      '161130',
-      '270042',
-      '160213',
-      '015299',
-      '016055',
-      '016452',
-      '016532',
-      '018043',
-      '018966',
-      '019172',
-      '019441',
-      '019524',
-      '019547',
-      '019736',
-    ],
-  },
-  {
-    name: '标普500',
-    codes: ['017641', '050025', '161125', '050025', '096001'],
-  },
-  {
-    name: '主动&日韩',
-    codes: ['006373', '016664', '021662', '017091', '161128'],
-  },
-];
-
 let cachedData: { data: FundLimitResponse; timestamp: number } | null = null;
-let pendingRequest: Promise<FundLimitResponse> | null = null;
+let pendingRequest: { signature: string; request: Promise<FundLimitResponse> } | null = null;
 
 interface FundLimitResponse {
   updatedAt: string;
+  groupsSignature: string;
   groups: {
     name: string;
     summary: ReturnType<typeof summarizeItems>;
@@ -119,6 +89,50 @@ async function loadFundNames(): Promise<Record<string, string>> {
 
 function cleanText(value: string): string {
   return value.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function isFundGroup(value: unknown): value is FundGroup {
+  if (!value || typeof value !== 'object') return false;
+
+  const group = value as Record<string, unknown>;
+  return (
+    typeof group.name === 'string'
+    && group.name.trim() !== ''
+    && Array.isArray(group.codes)
+    && group.codes.every((code) => typeof code === 'string' && /^\d{6}$/.test(code))
+  );
+}
+
+function validateFundGroups(value: unknown): FundGroup[] {
+  if (!Array.isArray(value) || value.length === 0 || !value.every(isFundGroup)) {
+    throw new Error(`KV 配置 ${GROUPS_KEY} 格式错误`);
+  }
+
+  return value.map((group) => ({
+    name: group.name.trim(),
+    codes: group.codes,
+  }));
+}
+
+function getGroupsSignature(groups: FundGroup[]): string {
+  return JSON.stringify(groups.map((group) => ({
+    name: group.name,
+    codes: group.codes,
+  })));
+}
+
+async function loadFundGroups(): Promise<{ groups: FundGroup[]; signature: string }> {
+  const kvGroups = await readSharedJson<unknown>(GROUPS_KEY);
+
+  if (!kvGroups) {
+    throw new Error(`缺少 KV 配置 ${GROUPS_KEY}`);
+  }
+
+  const groups = validateFundGroups(kvGroups);
+  return {
+    groups,
+    signature: getGroupsSignature(groups),
+  };
 }
 
 function parseAmountToNumber(amount: string | null): number {
@@ -191,10 +205,10 @@ function summarizeItems(items: FundLimitItem[]) {
   };
 }
 
-async function loadFundPurchaseLimits(): Promise<FundLimitResponse> {
+async function loadFundPurchaseLimits(fundGroups: FundGroup[], groupsSignature: string): Promise<FundLimitResponse> {
   const fundNames = await loadFundNames();
   const groups = await Promise.all(
-    FUND_GROUPS.map(async (group) => {
+    fundGroups.map(async (group) => {
       const uniqueCodes = Array.from(new Set(group.codes));
       const items = await Promise.all(uniqueCodes.map((code) => loadFundSnapshot(code, fundNames)));
       const sortedItems = items.sort((a, b) => (
@@ -212,6 +226,7 @@ async function loadFundPurchaseLimits(): Promise<FundLimitResponse> {
   );
   const data = {
     updatedAt: new Date().toISOString(),
+    groupsSignature,
     groups,
   };
 
@@ -225,12 +240,18 @@ async function loadFundPurchaseLimits(): Promise<FundLimitResponse> {
 }
 
 async function getFundPurchaseLimits(): Promise<FundLimitResponse> {
-  if (cachedData && Date.now() - cachedData.timestamp < CACHE_DURATION_MS) {
+  const groupConfig = await loadFundGroups();
+
+  if (
+    cachedData
+    && cachedData.data.groupsSignature === groupConfig.signature
+    && Date.now() - cachedData.timestamp < CACHE_DURATION_MS
+  ) {
     return cachedData.data;
   }
 
   const sharedCache = await readSharedCache<FundLimitResponse>(CACHE_KEY);
-  if (sharedCache) {
+  if (sharedCache?.groupsSignature === groupConfig.signature) {
     cachedData = {
       data: sharedCache,
       timestamp: Date.now(),
@@ -238,15 +259,23 @@ async function getFundPurchaseLimits(): Promise<FundLimitResponse> {
     return sharedCache;
   }
 
-  if (pendingRequest) {
-    return pendingRequest;
+  if (sharedCache && sharedCache.groupsSignature !== groupConfig.signature) {
+    await deleteSharedKey(CACHE_KEY);
   }
 
-  pendingRequest = loadFundPurchaseLimits().finally(() => {
+  if (pendingRequest?.signature === groupConfig.signature) {
+    return pendingRequest.request;
+  }
+
+  const request = loadFundPurchaseLimits(groupConfig.groups, groupConfig.signature).finally(() => {
     pendingRequest = null;
   });
+  pendingRequest = {
+    signature: groupConfig.signature,
+    request,
+  };
 
-  return pendingRequest;
+  return request;
 }
 
 export async function GET() {

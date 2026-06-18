@@ -53,3 +53,18 @@ export async function writeSharedCache<T>(key: string, value: T, ttlSeconds: num
     { expirationTtl: ttlSeconds }
   );
 }
+
+export async function readSharedJson<T>(key: string): Promise<T | null> {
+  const cache = await getAppCache();
+  return cache.get<T>(key, 'json');
+}
+
+export async function writeSharedJson<T>(key: string, value: T): Promise<void> {
+  const cache = await getAppCache();
+  await cache.put(key, JSON.stringify(value));
+}
+
+export async function deleteSharedKey(key: string): Promise<void> {
+  const cache = await getAppCache();
+  await cache.delete(key);
+}
