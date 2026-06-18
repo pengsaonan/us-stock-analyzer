@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { readSharedCache, writeSharedCache } from '@/lib/shared-cache';
 
 interface FundGroup {
   name: string;
@@ -24,6 +25,8 @@ const SEARCH_JS_URL = 'https://fund.eastmoney.com/js/fundcode_search.js';
 const PURCHASE_PAGE_URL = 'https://fundf10.eastmoney.com/jjjz_{code}.html';
 const REQUEST_TIMEOUT_MS = 20000;
 const CACHE_DURATION_MS = 5 * 60 * 1000;
+const CACHE_DURATION_SECONDS = CACHE_DURATION_MS / 1000;
+const CACHE_KEY = 'fund-purchase-limits:all';
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0',
   Referer: 'https://fund.eastmoney.com/',
@@ -217,12 +220,22 @@ async function loadFundPurchaseLimits(): Promise<FundLimitResponse> {
     timestamp: Date.now(),
   };
 
+  await writeSharedCache(CACHE_KEY, data, CACHE_DURATION_SECONDS);
   return data;
 }
 
 async function getFundPurchaseLimits(): Promise<FundLimitResponse> {
   if (cachedData && Date.now() - cachedData.timestamp < CACHE_DURATION_MS) {
     return cachedData.data;
+  }
+
+  const sharedCache = await readSharedCache<FundLimitResponse>(CACHE_KEY);
+  if (sharedCache) {
+    cachedData = {
+      data: sharedCache,
+      timestamp: Date.now(),
+    };
+    return sharedCache;
   }
 
   if (pendingRequest) {

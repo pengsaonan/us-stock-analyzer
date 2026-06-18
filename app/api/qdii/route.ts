@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readSharedCache, writeSharedCache } from '@/lib/shared-cache';
 
 // 缓存配置
 const CACHE_DURATION = 30000; // 30秒缓存
+const CACHE_DURATION_SECONDS = CACHE_DURATION / 1000;
+const ALL_QDII_CACHE_KEY = 'qdii:all';
 interface QDIIData {
   code: string;
   name: string;
@@ -240,12 +243,28 @@ async function loadAllQDIIData(): Promise<QDIIData[]> {
     timestamp,
   };
 
+  await writeSharedCache(ALL_QDII_CACHE_KEY, data, CACHE_DURATION_SECONDS);
   return data;
 }
 
 async function getAllQDIIData(): Promise<QDIIData[]> {
   if (allFundsCache && Date.now() - allFundsCache.timestamp < CACHE_DURATION) {
     return allFundsCache.data;
+  }
+
+  const sharedCache = await readSharedCache<QDIIData[]>(ALL_QDII_CACHE_KEY);
+  if (sharedCache) {
+    allFundsCache = {
+      data: sharedCache,
+      timestamp: Date.now(),
+    };
+    for (const item of sharedCache) {
+      cache.set(item.code, {
+        data: item,
+        timestamp: Date.now(),
+      });
+    }
+    return sharedCache;
   }
 
   if (pendingAllFundsRequest) {
