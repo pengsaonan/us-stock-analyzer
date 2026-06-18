@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 
 interface QDIIFund {
   code: string;
@@ -21,13 +21,26 @@ const refreshIntervals = [
 
 export default function QDIIMonitor() {
   const [funds, setFunds] = useState<QDIIFund[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [refreshInterval, setRefreshInterval] = useState(60000);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
+  const hasDataRef = useRef(false);
+
+  useEffect(() => {
+    hasDataRef.current = funds.length > 0;
+  }, [funds.length]);
 
   const fetchQDIIData = useCallback(async () => {
-    setLoading(true);
+    const hasData = hasDataRef.current;
+
+    if (hasData) {
+      setRefreshing(true);
+    } else {
+      setInitialLoading(true);
+    }
+
     try {
       const response = await fetch('/api/qdii');
       const result = await response.json();
@@ -41,7 +54,8 @@ export default function QDIIMonitor() {
     } catch (error) {
       console.error('获取QDII数据失败:', error);
     } finally {
-      setLoading(false);
+      setInitialLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -83,10 +97,10 @@ export default function QDIIMonitor() {
         <div className="flex flex-wrap items-center gap-4 mb-4">
           <button
             onClick={fetchQDIIData}
-            disabled={loading}
+            disabled={initialLoading || refreshing}
             className="px-6 py-2 bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {loading ? '获取中...' : '手动刷新'}
+            {initialLoading ? '获取中...' : '手动刷新'}
           </button>
 
           <div className="flex items-center gap-2">
@@ -117,7 +131,7 @@ export default function QDIIMonitor() {
 
           {lastUpdate && (
             <span className="text-gray-400 text-sm ml-auto">
-              最后更新: {lastUpdate.toLocaleTimeString('zh-CN')}
+              最后更新: {lastUpdate.toLocaleTimeString('zh-CN')}{refreshing ? '，刷新中' : ''}
             </span>
           )}
         </div>

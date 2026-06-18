@@ -3,7 +3,7 @@ import { readSharedCache, writeSharedCache } from '@/lib/shared-cache';
 
 // 缓存配置
 const CACHE_DURATION = 30000; // 30秒缓存
-const CACHE_DURATION_SECONDS = CACHE_DURATION / 1000;
+const SHARED_CACHE_DURATION_SECONDS = 5 * 60;
 const ALL_QDII_CACHE_KEY = 'qdii:all';
 interface QDIIData {
   code: string;
@@ -243,7 +243,7 @@ async function loadAllQDIIData(): Promise<QDIIData[]> {
     timestamp,
   };
 
-  await writeSharedCache(ALL_QDII_CACHE_KEY, data, CACHE_DURATION_SECONDS);
+  await writeSharedCache(ALL_QDII_CACHE_KEY, data, SHARED_CACHE_DURATION_SECONDS);
   return data;
 }
 
